@@ -1,0 +1,184 @@
+{
+  "name": "ETL AI Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "File Upload",
+        "formDescription": "Upload the student data",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "File Upload",
+              "fieldType": "file"
+            }
+          ]
+        },
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "9f4baa76-9077-4be1-8751-b6816f53d6a7",
+      "name": "CSV Upload",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [
+        -400,
+        -48
+      ],
+      "webhookId": "0866671b-0f78-498c-bced-0301aeaa4152"
+    },
+    {
+      "parameters": {
+        "binaryPropertyName": "File_Upload",
+        "options": {}
+      },
+      "id": "58d754ad-9589-4655-95ed-dad1b777e5e8",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        -192,
+        -48
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Clean this student enrollment row and return ONLY a JSON object.\n\nRow data: {{ JSON.stringify($json) }}\n\nRules:\n- Name: Title Case (Manoj K)\n- Email: if invalid set INVALID_EMAIL\n- Phone: if less than 10 digits set MISSING\n- Course: only Python or Machine Learning or Data Science\n- Fee_Paid: yes/YES = true, no/NO = false\n- City: Title Case, empty = UNKNOWN\n- Enrolled_Date: convert to YYYY-MM-DD\n\nReturn ONLY raw JSON. No explanation. No markdown.",
+        "batching": {}
+      },
+      "id": "19be59b1-0ae9-4370-8a2e-0d4938fd80d6",
+      "name": "Basic LLM Chain",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        32,
+        -48
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "6dba4911-27b9-4486-a3b2-321d02a194ef",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -80,
+        160
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": null,
+          "name": "",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst inputItems = $input.all();\n\nfunction parseJSON(value) {\n    if (Array.isArray(value)) return value;\n\n    if (typeof value === 'object' && value !== null) {\n        return value;\n    }\n\n    if (typeof value !== 'string') {\n        throw new Error('Unsupported AI output format');\n    }\n\n    let text = value\n        .replace(/```json/gi, '')\n        .replace(/```/g, '')\n        .trim();\n\n    // Try parsing the complete response first\n    try {\n        return JSON.parse(text);\n    } catch {}\n\n    // Extract JSON array from surrounding AI text\n    const start = text.indexOf('[');\n    const end = text.lastIndexOf(']');\n\n    if (start !== -1 && end > start) {\n        return JSON.parse(text.substring(start, end + 1));\n    }\n\n    throw new Error('Unable to parse JSON');\n}\n\n// Find the array automatically inside any field\nfunction findRecords(data) {\n    if (Array.isArray(data)) {\n        return data;\n    }\n\n    if (typeof data === 'string') {\n        const parsed = parseJSON(data);\n        return findRecords(parsed);\n    }\n\n    if (data && typeof data === 'object') {\n\n        // Check whether this is a student record\n        if (data.Student_ID || data.Name) {\n            return [data];\n        }\n\n        // Search nested fields\n        for (const value of Object.values(data)) {\n            try {\n                const result = findRecords(value);\n\n                if (result.length > 0) {\n                    return result;\n                }\n            } catch {\n                continue;\n            }\n        }\n    }\n\n    throw new Error('Student records array not found');\n}\n\nfunction validEmail(email) {\n    return /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email);\n}\n\nfunction validPhone(phone) {\n    const digits = String(phone ?? '').replace(/\\D/g, '');\n    return digits.length >= 10 && digits.length <= 13;\n}\n\nfunction validDate(date) {\n    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {\n        return false;\n    }\n\n    const parsed = new Date(date + 'T00:00:00Z');\n\n    return !Number.isNaN(parsed.getTime()) &&\n        parsed.toISOString().slice(0, 10) === date;\n}\n\nconst output = [];\n\nfor (const item of inputItems) {\n    try {\n        // Automatically detect the array in any output field\n        const records = findRecords(item.json);\n\n        for (const record of records) {\n\n            const student = {\n                Student_ID: String(record.Student_ID ?? '').trim(),\n                Name: String(record.Name ?? '').trim(),\n                Email: String(record.Email ?? '').trim().toLowerCase(),\n                Phone: String(record.Phone ?? '').replace(/\\D/g, ''),\n                Course: String(record.Course ?? '').trim(),\n                Fee_Paid: record.Fee_Paid === true,\n                City: String(record.City ?? '').trim(),\n                Enrolled_Date: String(record.Enrolled_Date ?? '').trim()\n            };\n\n            const errors = [];\n\n            if (!student.Student_ID)\n                errors.push('Missing Student ID');\n\n            if (!student.Name)\n                errors.push('Missing Name');\n\n            if (!validEmail(student.Email))\n                errors.push('Invalid Email');\n\n            if (!validPhone(student.Phone))\n                errors.push('Invalid Phone');\n\n            if (!student.Course)\n                errors.push('Missing Course');\n\n            if (!validDate(student.Enrolled_Date))\n                errors.push('Invalid Enrolled Date');\n\n            output.push({\n                json: {\n                    ...student,\n                    Is_Valid: errors.length === 0,\n                    Validation_Errors: errors\n                }\n            });\n        }\n\n    } catch (error) {\n        output.push({\n            json: {\n                Is_Valid: false,\n                Validation_Errors: [error.message],\n                Raw_Data: item.json\n            }\n        });\n    }\n}\n\nreturn output;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        -48
+      ],
+      "id": "cc5d73bf-fd61-426b-bd5f-24655eea7e2b",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.2,
+      "position": [
+        516,
+        -48
+      ],
+      "id": "404c2af1-d217-4194-9596-b3ab9634696a",
+      "name": "Convert to File"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "CSV Upload": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "cdb3ade7-07fa-483c-aee1-6c4be0bed61e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "13d4e35fb3a33bac9cdc710e3f0bf1d3ae3888bb7a91c4266c38dbeaeafe2765"
+  },
+  "nodeGroups": [],
+  "id": "D2UjPkXQ4FvOwXne",
+  "tags": []
+}
